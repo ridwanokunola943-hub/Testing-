@@ -2864,6 +2864,11 @@ const firebaseConfig = {
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
 const nativeFetch = window.fetch.bind(window);
+const ADMIN_EMAILS = new Set(["okunolaridwan284@gmail.com"]);
+
+function isAdminEmail(email) {
+  return typeof email === "string" && ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
 
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -2887,16 +2892,30 @@ function authError(error) {
 async function postApi(path, body) {
   const response = await nativeFetch(path, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "The request failed. Try again.");
+  const responseText = await response.text();
+  let data = {};
+  try {
+    data = responseText ? JSON.parse(responseText) : {};
+  } catch {
+    data = {};
+  }
+  if (!response.ok) {
+    const message = data && typeof data === "object" &&
+      (typeof data.error === "string" ? data.error : data.message);
+    const errorMessage = message || responseText || `Request failed (${response.status}).`;
+    console.error(`${path} failed`, { status: response.status, message: errorMessage });
+    throw new Error(errorMessage);
+  }
   return data;
 }
 
 function verificationPurpose(purpose) {
-  return purpose === "verify" ? "register" : purpose;
+  if (purpose === "verify" || purpose === "register") return "register";
+  if (purpose === "reset") return "reset";
+  throw new Error("Unsupported verification purpose.");
 }
 
 async function registerAccount({ name, email, password }) {
@@ -2907,6 +2926,7 @@ async function registerAccount({ name, email, password }) {
   try {
     credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
     await updateProfile(credential.user, { displayName: normalizedName });
+    await reload(credential.user);
   } catch (error) {
     if (error?.code !== "auth/email-already-in-use") throw error;
 
@@ -2937,7 +2957,7 @@ async function registerAccount({ name, email, password }) {
 async function loginAccount({ email, password }) {
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
   await reload(credential.user);
-  if (!credential.user.emailVerified) {
+  if (!credential.user.emailVerified && !isAdminEmail(credential.user.email)) {
     const name = credential.user.displayName || "";
     await signOut(auth);
     return { ok: false, needsVerification: true, name };
@@ -3007,7 +3027,14 @@ async function signInWithGoogle() {
   }
 }
 
-window.tradeAuth = { registerAccount, loginAccount, requestOtp, verifyCode, signInWithGoogle };
+window.tradeAuth = {
+  registerAccount,
+  loginAccount,
+  requestOtp,
+  verifyCode,
+  signInWithGoogle,
+  isAdminEmail,
+};
 window.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
   if (url.origin !== location.origin) return nativeFetch(input, init);
@@ -3031,7 +3058,12 @@ window.fetch = async (input, init) => {
   try {
     return jsonResponse(await handler(body));
   } catch (error) {
-    return jsonResponse({ error: authError(error) }, 400);
+    return jsonResponse({
+      error: {
+        code: error?.code || "internal",
+        message: authError(error),
+      },
+    }, 400);
   }
 };
 </script>
