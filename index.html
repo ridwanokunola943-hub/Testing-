@@ -2841,10 +2841,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/fireba
 import {
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   reload,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
@@ -2898,13 +2900,38 @@ function verificationPurpose(purpose) {
 }
 
 async function registerAccount({ name, email, password }) {
-  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const normalizedEmail = email.trim();
+  const normalizedName = name.trim();
+  let credential;
+
   try {
-    await updateProfile(credential.user, { displayName: name.trim() });
+    credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+    await updateProfile(credential.user, { displayName: normalizedName });
+  } catch (error) {
+    if (error?.code !== "auth/email-already-in-use") throw error;
+
+    credential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+    await reload(credential.user);
+
+    if (credential.user.emailVerified) {
+      await signOut(auth);
+      return {
+        name: credential.user.displayName || normalizedName,
+        alreadyVerified: true,
+        message: "This email is already verified. Log in instead.",
+      };
+    }
+  }
+
+  try {
+    await requestOtp({ email: normalizedEmail, purpose: "register" });
+    return {
+      name: credential.user.displayName || normalizedName,
+      alreadyVerified: false,
+    };
   } finally {
     await signOut(auth);
   }
-  return { name: name.trim(), alreadyVerified: false };
 }
 
 async function loginAccount({ email, password }) {
@@ -2922,9 +2949,12 @@ async function loginAccount({ email, password }) {
   };
 }
 
-async function requestCode({ email, purpose }) {
+async function requestOtp({ email, purpose }) {
   const normalizedPurpose = verificationPurpose(purpose);
-  await postApi("/api/send-code", { email: email.trim(), purpose: normalizedPurpose });
+  await postApi("/api/send-code", {
+    email: email.trim(),
+    purpose: normalizedPurpose,
+  });
   return {
     sent: true,
     configured: true,
@@ -2958,22 +2988,33 @@ async function verifyCode({ email, code, purpose, newPassword, password }) {
 }
 
 async function signInWithGoogle() {
-  const result = await signInWithPopup(auth, new GoogleAuthProvider());
-  if (!result.user.emailVerified) {
-    await signOut(auth);
-    throw new Error("Google did not return a verified email address.");
+  const provider = new GoogleAuthProvider();
+  try {
+    const redirectResult = await getRedirectResult(auth);
+    const result = redirectResult ||
+      (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+        ? (await signInWithRedirect(auth, provider), null)
+        : await signInWithPopup(auth, provider));
+
+    if (!result) return null;
+    if (!result.user.emailVerified) {
+      await signOut(auth);
+      throw new Error("Google did not return a verified email address.");
+    }
+    return result.user;
+  } catch (error) {
+    throw new Error(authError(error));
   }
-  return result.user;
 }
 
-window.tradeAuth = { registerAccount, loginAccount, requestCode, verifyCode, signInWithGoogle };
+window.tradeAuth = { registerAccount, loginAccount, requestOtp, verifyCode, signInWithGoogle };
 window.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
   if (url.origin !== location.origin) return nativeFetch(input, init);
   const handlers = {
     "/api/registerAccount": async (body) => registerAccount(body),
     "/api/loginAccount": async (body) => loginAccount(body),
-    "/api/requestOtp": async (body) => requestCode(body),
+    "/api/requestOtp": async (body) => requestOtp(body),
     "/api/verifyOtp": async (body) => verifyCode(body),
   };
   const handler = handlers[url.pathname];
