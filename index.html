@@ -2840,6 +2840,8 @@ body {
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import {
   collection,
+  doc,
+  getDoc,
   getDocs,
   getFirestore,
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
@@ -2879,6 +2881,20 @@ function isAdminEmail(email) {
 function countEntries(value) {
   if (Array.isArray(value)) return value.length;
   return Number.isFinite(value) ? value : 0;
+}
+
+async function getWorkspace() {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Sign in to load your saved progress.");
+
+  const documentIds = [user.uid, user.email, user.email?.toLowerCase()]
+    .filter((id, index, ids) => typeof id === "string" && ids.indexOf(id) === index);
+  for (const id of documentIds) {
+    const snapshot = await getDoc(doc(db, "workspaces", id));
+    if (snapshot.exists()) return { ...snapshot.data(), id: snapshot.id };
+  }
+
+  return { completedModules: [], journalEntries: [], quizAttempts: [] };
 }
 
 function serializeDate(value) {
@@ -3112,13 +3128,18 @@ async function verifyCode({ email, code, purpose, newPassword, password }) {
 async function signInWithGoogle() {
   const provider = new GoogleAuthProvider();
   try {
-    const redirectResult = await getRedirectResult(auth);
-    const result = redirectResult ||
-      (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-        ? (await signInWithRedirect(auth, provider), null)
-        : await signInWithPopup(auth, provider));
+    const usesRedirect = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    let result;
+    if (usesRedirect) {
+      result = await getRedirectResult(auth);
+      if (!result) {
+        await signInWithRedirect(auth, provider);
+        return null;
+      }
+    } else {
+      result = await signInWithPopup(auth, provider);
+    }
 
-    if (!result) return null;
     if (!result.user.emailVerified) {
       await signOut(auth);
       throw new Error("Google did not return a verified email address.");
@@ -3145,6 +3166,7 @@ window.fetch = async (input, init) => {
     "/api/loginAccount": async (body) => loginAccount(body),
     "/api/requestOtp": async (body) => requestOtp(body),
     "/api/verifyOtp": async (body) => verifyCode(body),
+    "/api/getWorkspace": async () => getWorkspace(),
     "/api/getAdminDashboard": async () => getAdminDashboard(),
   };
   const handler = handlers[url.pathname];
