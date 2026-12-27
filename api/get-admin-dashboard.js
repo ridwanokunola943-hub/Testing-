@@ -21,6 +21,11 @@ function serializeDate(value) {
   return value || null;
 }
 
+function isInvalidToken(error) {
+  return INVALID_TOKEN_CODES.has(error?.code) ||
+    (typeof error?.code === "string" && error.code.startsWith("auth/id-token-"));
+}
+
 function bearerToken(req) {
   const authorization = req.headers?.authorization;
   const match = typeof authorization === "string"
@@ -46,7 +51,7 @@ module.exports = async function handler(req, res) {
     try {
       decodedToken = await auth.verifyIdToken(token, true);
     } catch (error) {
-      if (INVALID_TOKEN_CODES.has(error?.code)) {
+      if (isInvalidToken(error)) {
         return sendJson(res, 401, { error: "Invalid or expired authentication token." });
       }
       throw error;
